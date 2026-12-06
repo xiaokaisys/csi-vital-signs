@@ -1,25 +1,22 @@
-# Environment
+# Setup
 
-Host: Kali rolling, kernel 6.19. Guest: Ubuntu 22.04.5, kernel 6.5.0-15-generic.
+[中文](setup-zh.md)
 
-The short version is that you need the guest to run the exact kernel the PicoScenes driver package was compiled against. As of this writing the apt repo only carries `picoscenes-driver-modules-6.5.0-15-generic`, built on 20240210. No other kernel works, and the driver is closed so you cannot rebuild it.
+Host Kali 6.19, guest Ubuntu 22.04.5. What follows is the order that worked, including the steps that fail without saying so.
 
-## 1. Pass the card through
+The constraint driving everything: the PicoScenes driver is a closed binary built against `6.5.0-15-generic` on 20240210. No other kernel will load it. The apt repo carries exactly one driver package.
 
-The AX211 sits at `0000:00:14.3`. Check that it is alone in its IOMMU group and that it reports FLR support, because without FLR the passthrough is unreliable:
+## Passthrough
+
+Card is at `0000:00:14.3`. Two things to check before trying:
 
 ```
-$ ls /sys/bus/pci/devices/0000:00:14.3/ | grep -E 'reset|iommu'
-iommu_group
-reset
-reset_method
 $ cat /sys/bus/pci/devices/0000:00:14.3/reset_method
 flr
+$ ls /sys/bus/pci/devices/0000:00:14.3/iommu_group
 ```
 
-On this laptop the card is alone in group 10, which is why this works at all. Do not assume that holds on other machines.
-
-Domain XML fragment, the rest is a normal q35 VM:
+On this laptop it is alone in IOMMU group 10, which is why this works at all. CNVi devices usually share a group with something that can't be moved. Don't assume.
 
 ```xml
 <hostdev mode='subsystem' type='pci' managed='yes'>
@@ -29,13 +26,13 @@ Domain XML fragment, the rest is a normal q35 VM:
 </hostdev>
 ```
 
-`managed='yes'` makes libvirt unbind iwlwifi and bind vfio-pci at start, and rebind on stop. If the domain fails to start, the card can be stuck on vfio-pci; `virsh nodedev-reattach pci_0000_00_14_3` puts it back.
+`managed='yes'` lets libvirt do the unbind and the rebind. If the domain fails to start the card can be left on vfio-pci, in which case `virsh nodedev-reattach pci_0000_00_14_3` and move on.
 
-The host loses Wi-Fi for as long as the VM runs. On this machine the uplink is ethernet, so that was fine.
+Host Wi-Fi disappears while the VM runs. Here the uplink is ethernet so it didn't matter.
 
-## 2. Kernel
+## Kernel
 
-Ubuntu 22.04.5 ships 6.8 by default. You need to install 6.5.0-15 explicitly and hold it:
+22.04.5 defaults to 6.8 now. Install the old one and hold it or the next update takes Wi-Fi away:
 
 ```
 apt-get install -y linux-image-6.5.0-15-generic linux-headers-6.5.0-15-generic \
@@ -44,16 +41,18 @@ apt-mark hold linux-image-6.5.0-15-generic linux-headers-6.5.0-15-generic \
                linux-modules-6.5.0-15-generic linux-modules-extra-6.5.0-15-generic
 ```
 
-## 3. Firmware
+## Firmware
 
-The driver wants firmware API 83. A current Ubuntu carries API 89 and the driver will not fall back to it.
+Two files, and the second one is the trap.
 
 ```
-iwlwifi-ma-b0-gf-a0-83.ucode     1,753,308 bytes
-iwlwifi-ma-b0-gf-a0.pnvm            55,092 bytes
+iwlwifi-ma-b0-gf-a0-83.ucode   1,753,308 bytes
+iwlwifi-ma-b0-gf-a0.pnvm          55,092 bytes
 ```
 
-Both files go in `/lib/firmware/`. The PNVM is not optional. Without it the ucode loads and then the driver dies with:
+Both go to `/lib/firmware/`. Ubuntu has API 89 and the driver will not fall back.
+
+Without the PNVM the ucode loads fine and then:
 
 ```
 iwlwifi ...: PNVM data is missing, please install iwlwifi-ma-b0-gf-a0.pnvm
@@ -61,61 +60,60 @@ iwlwifi ...: 0x2010070D | PNVM_MISSING
 iwlwifi ...: Failed to run INIT ucode: -5
 ```
 
-That `-5` looks exactly like a passthrough or IOMMU problem and will send you down the wrong path for an hour. Read the lines above it.
+`-5` on a passed-through device reads like a bus or IOMMU problem. It cost an hour on vfio before I read the line above it.
 
-The 83 ucode is no longer in any current distro. It is still reachable in the linux-firmware history at:
+The 83 ucode is gone from every current distro. Still in the linux-firmware history:
 
 ```
-https://kernel.googlesource.com/pub/scm/linux/kernel/git/sailus/linux-firmware/+/1505c948fce8340f3a613360195c4f0cf2349e94/iwlwifi-ma-b0-gf-a0-83.ucode?format=TEXT
+https://kernel.googlesource.com/pub/scm/linux/kernel/git/sailus/linux-firmware/\
++/1505c948fce8340f3a613360195c4f0cf2349e94/iwlwifi-ma-b0-gf-a0-83.ucode?format=TEXT
 ```
 
-The response is base64, so pipe through `base64 -d`. Same path with `.pnvm` gives the matching PNVM.
+`?format=TEXT` returns base64, so `| base64 -d`. Same path with `.pnvm` on the end for the other file. Both are in the same commit.
 
-## 4. Driver modules
+## Driver modules
 
-The driver package ships eight `.ko` files and all of them need to be in place, not just `iwlwifi.ko`. If you copy only the one, the next module to load complains:
+The package ships eight `.ko` and you need all of them. Copying only `iwlwifi.ko` gets you:
 
 ```
 iwlmvm: disagrees about version of symbol iwlwifi_mod_params
 iwlmvm: Unknown symbol iwlwifi_mod_params (err -22)
 ```
 
-which leaves you with a card that is bound to the driver but has no interface.
+Card bound, no interface, no obvious cause.
 
 ```
-cp <deb-extracted>/lib/modules/6.5.0-15-generic/updates/dkms/*.ko \
+cp <deb>/lib/modules/6.5.0-15-generic/updates/dkms/*.ko \
    /lib/modules/6.5.0-15-generic/updates/dkms/
 depmod -a 6.5.0-15-generic
 ```
 
-## 5. Platform install
+## Platform
 
-The postinst has a few rough edges.
+Three things go wrong here.
 
-The EULA is a debconf question and defaults to declined in a non-interactive install, which makes the postinst delete `/usr/local/PicoScenes` and exit 1:
+The EULA is a debconf question, defaults to no, and saying no makes the postinst delete `/usr/local/PicoScenes` and exit 1:
 
 ```
 echo 'picoscenes-platform PicoScenes/accepted_license boolean true' | debconf-set-selections
 ```
 
-The postinst then runs `setcap ... $(echo $SHELL)`. On Ubuntu `/bin/bash` is a symlink and setcap refuses those, so dpkg leaves the package half configured. Patching that line to point at `/usr/bin/bash` is enough.
+The postinst runs `setcap ... $(echo $SHELL)`. `/bin/bash` is a symlink on Ubuntu and setcap won't touch those, so dpkg leaves the package half configured. Point that line at `/usr/bin/bash`.
 
-Note that this sets `cap_net_admin` on bash, which is what it is, and is worth knowing before running it anywhere that matters.
+It does set `cap_net_admin` on bash. That is what it is, but know about it.
 
-## 6. Runtime dependencies
+## Things that aren't in the docs and are fatal
 
-Not listed in the docs, all of them fatal:
-
-| missing | symptom |
+| missing | what you see |
 |---|---|
-| `java` (any JRE) | `GetPhyPathMapping` fails, `array_status` prints `unrecoginized phyId`, platform reports no compatible NIC |
-| `iw` | `array_eval` spews `iw: command not found`, product name missing |
-| `net-tools` | `array_prepare_for_picoscenes` fails at the frequency step with EBUSY (-16), because ifconfig is what brings the interfaces down and it is not there |
+| a JRE | `GetPhyPathMapping` dies, `array_status` says `unrecoginized phyId`, platform says no compatible NIC |
+| `iw` | `array_eval` floods `iw: command not found`, product name blank |
+| `net-tools` | `array_prepare_for_picoscenes` fails at the frequency step with EBUSY (-16), because ifconfig was going to be the thing that brought the interfaces down |
 | `gdb` | platform exits with `Required bash command is missing: gdb` |
 
-Run the platform as a normal user. As root it refuses: `Don't run PicoScenes with root privilege!`. It also needs `HOME` set, otherwise it dies on `std::string::_M_construct null not valid` before printing anything useful.
+Run as a normal user, not root: `Don't run PicoScenes with root privilege!`. It also needs `HOME`, or it dies on `std::string::_M_construct null not valid` before printing anything useful.
 
-## 7. Check
+## Check
 
 ```
 $ array_status
@@ -126,24 +124,22 @@ $ PicoScenes
 [Frontend] [Info ]     1 compatible Wi-Fi COTS NICs are found.
 ```
 
-The first run is supposed to crash with `This is a scheduled crash if you have just installed PicoScenes`. Run it again.
+First run crashes on purpose. Second run works.
 
-## 8. Known instability
+## Instability
 
-Short captures are fine, long ones sometimes end with the CSI stream stopping inside the firmware:
+Long captures sometimes end with the CSI stream dying inside the firmware:
 
 ```
 iwlwifi ...: IWLMVM RxS data stops streaming...
 ```
 
-After that the interface goes down and a scan returns EIO. Reloading the module does not clear it, because the state lives in the device. A VM restart resets the card through FLR, which does clear it. Two captures of 65 s and 160 s completed without trouble; a second 190 s attempt did not.
+After that the interface drops and scanning returns EIO. Reloading the module doesn't help, the state is in the device. Restart the VM and FLR clears it. 65 s and 160 s runs were fine, a 190 s one wasn't.
 
-## 9. Acquisition
-
-Inside the guest, with the phone hotspot connected and a ping keeping frames flowing:
+## Capturing
 
 ```
 runuser -u kai -- PicoScenes '-i 5 --mode logger --output capture'
 ```
 
-Send SIGINT to stop rather than SIGTERM, otherwise the tail of the file is not written and the parser silently returns fewer frames than the header claims.
+Stop with SIGINT, not SIGTERM. SIGTERM leaves the tail of the file unwritten, and the parser then returns fewer frames than the header claims without complaining.

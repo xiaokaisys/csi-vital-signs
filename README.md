@@ -1,96 +1,93 @@
-# Wi-Fi CSI vital signs, no SDR
+# CSI vitals with one Wi-Fi card
 
-Respiration and heart rate measured from a single Intel AX211 Wi-Fi 6E card, running inside a KVM guest with the card passed through via vfio-pci. No software defined radio, no second radio, no extra hardware. The only other device in the loop is a phone acting as the access point.
+AX211 inside a KVM guest, phone as the access point. Respiration and heart rate read out of the channel state information. No SDR, no second radio.
 
-## Hardware
+[中文版](README.zh-CN.md)
 
-ThinkPad T14p Gen2, Core Ultra 9 185H, 30 GB RAM. The Wi-Fi module is an AX211, PCI ID `8086:7e40` (Meteor Lake CNVi).
+## The short version
 
-The card is detached from the host and bound to `vfio-pci`, then attached to an Ubuntu 22.04 guest. The PicoScenes install docs say the OS must be on real hardware and that virtualization is not supported. It works anyway, as long as the guest runs exactly the kernel the driver package was built for (6.5.0-15-generic) and the matching firmware and PNVM are present. Details in [docs/setup.md](docs/setup.md).
+The card sits at `0000:00:14.3` and gets passed through to an Ubuntu 22.04 guest. Guest kernel has to be 6.5.0-15-generic, because that is the only version the PicoScenes driver package ships for and the driver is closed. The firmware has to be API 83 together with the PNVM matching it, and Ubuntu ships neither. Full sequence, plus the failure modes that don't announce themselves, in [docs/setup.md](docs/setup.md).
 
-Traffic comes from an iPhone personal hotspot on 5.745 GHz. A 100 packet/s ping keeps the air busy, which gives roughly 90 CSI measurements per second at 1001 subcarriers and 4 streams, RSSI around -49 dBm with the phone in the open and -56 dBm with a body in the path.
+Traffic comes from a ping at 100 packets per second to an iPhone hotspot on 5745 MHz. That yields about 90 CSI frames per second, 1001 subcarriers, 4 streams.
 
-## Results
+## Respiration
 
-### Respiration
+Two recordings, same person, same link, different breathing rates.
 
-Two captures, same person and link, different breathing rates.
-
-| capture | peak | rate | peak / median |
+| | peak | rate | peak/median |
 |---|---|---|---|
-| natural breathing | 0.1502 Hz | 9.0 /min | 415 |
-| paced, 4 s per cycle | 0.2503 Hz | 15.0 /min | 233 |
+| natural | 0.1502 Hz | 9.0 /min | 415 |
+| paced, 4 s cycle | 0.2503 Hz | 15.0 /min | 233 |
 
-The peak follows the instruction and the leakage at the other rate is 23 to 59 times lower. This is the control experiment that the heart rate work later leans on.
+The peak goes where the instruction went, and the leakage into the other rate is 23 to 59 times lower. Everything after this leans on it being right.
 
 ![respiration](figures/breath_compare.png)
 
-### Heart rate
+## Heart rate
 
-160 s capture. The subject sat still for 60 s, did 25 squats, then sat back down and stayed still.
+160 s recording. 60 s sitting, 25 squats, sit back down.
 
-Peak in the 0.8-2.0 Hz band is 83.8 bpm with peak/median 31.2. Time-shuffle permutation test over 1000 shuffles gives p = 0.001, which becomes p = 0.006 after Holm correction across six tests.
+83.8 bpm, peak/median 31.2. Shuffle test p = 0.001, Holm over six tests p = 0.006.
 
-Controls that were run with the same code path:
+The controls are the part that matters:
 
-| test | peak | SNR | null 95% | p |
-|---|---|---|---|---|
-| respiration band, known 9 /min capture | 8.6 /min | 77.3 | 10.5 | 0.001 |
-| respiration band, breath-hold capture | 11.0 /min | 2.8 | 9.8 | 0.93 |
-| heart band, exercise capture | 83.8 bpm | 31.2 | 12.1 | 0.001 |
-| heart band, breath-hold capture | 66.9 bpm | 7.3 | 11.1 | 0.35 |
+| control | SNR | p |
+|---|---|---|
+| respiration band, known 9 /min recording | 77.3 | 0.001 |
+| respiration band, breath-hold recording | 2.8 | 0.93 |
+| heart band, breath-hold recording | 7.3 | 0.35 |
 
-The first row is the positive control and has to pass, otherwise the test proves nothing. The second row is the negative control: during breath hold there is no respiration, and the test correctly finds nothing.
+First row has to pass or the test proves nothing. Second row is a recording where no respiration exists, and the test finds none. Third is the same band on a capture with less periodic content in it, and it also fails, which is consistent.
 
-Replication: the first 80 s on their own give 84.0 bpm at p = 0.006. Splitting the 250 subcarrier columns into ten disjoint groups, three groups are individually significant and all three land between 83.5 and 86.4 bpm. Under the null you expect 0.5 significant groups out of ten.
+First 80 s alone give 84.0 bpm. Three of ten disjoint subcarrier groups pass on their own, all landing between 83.5 and 86.4.
 
 ![heart rate](figures/hr_final.png)
 
-## What did not work
+## Where it doesn't work
 
-Heart rate during breath hold is 66.9 bpm at p = 0.35, not significant. Same link and same code, lower SNR. The breath-hold capture was taken with a body in the path, which costs about 7 dB, and the heart rate is lower than during exercise.
+**Breath hold.** p = 0.35. A body in the path costs about 7 dB on this link and the resting rate is lower than the post-exercise one. That is enough to lose it.
 
-6 GHz is untested for sensing. The card tunes to 5955 MHz and `array_prepare_for_picoscenes` completes without error, but there is no 6E access point in range, so no frames were captured. Tuning works, sensing is unverified.
+**6 GHz.** Tuning to 5955 MHz works, `array_prepare_for_picoscenes` completes without error. But there is no 6E access point here and not a single frame was captured. I know the radio tunes there and nothing else.
 
-Subcarrier group agreement on its own is not evidence. Ten groups built from a common-mode artifact agree with each other just as well as ten groups built from a real signal, because the artifact is present in every subcarrier. This cost a day. What separates them is the permutation test against a null that has no temporal structure.
+**Subcarrier agreement.** Ten groups built from a common-mode artifact agree with each other exactly as well as ten groups built from a real signal. I lost a day to a 62.7 bpm result that turned out to be this. It's the middle section of [docs/results.md](docs/results.md) and probably the most useful thing in this repo.
 
 ## Layout
 
 ```
-code/       acquisition helpers and analysis scripts
+code/       acquisition helpers and analysis
 figures/    result plots
-data/       two small sample captures (5 GHz and 2.4 GHz ambient)
-docs/       environment setup and the full validation write-up
+data/       two small ambient captures, for making the parsers run
+docs/       setup notes, and the validation write-up
 ```
 
-`code/gexec.py` and `code/guest_pull.py` drive the guest over the QEMU guest agent, so nothing has to be installed inside it beyond qemu-guest-agent. `code/hr_paper.py` implements the pipeline from the Sensors 2024 heart rate paper (CSI ratio, Savitzky-Golay, rotational projection, HSR/CME subcarrier selection). `code/paper_validation.py` is the pre-registered protocol and produces the table above.
+`code/gexec.py` and `code/guest_pull.py` talk to the guest over the QEMU guest agent, so nothing needs installing inside it. `code/hr_paper.py` is the Sensors 2024 pipeline: CSI ratio, Savitzky-Golay, rotational projection, HSR/CME subcarrier selection. `code/paper_validation.py` runs the fixed protocol and prints the table above.
 
-## Reproducing
+## Running it
 
-You need the KVM passthrough working first; docs/setup.md has the whole sequence including the parts that fail silently.
+KVM passthrough first, docs/setup.md, including the parts that fail silently.
 
-Then, in the guest, with the phone hotspot connected and a ping running:
+Then in the guest, phone connected, ping running:
 
 ```
 runuser -u kai -- PicoScenes '-i 5 --mode logger --output capture'
 ```
 
-Copy the `.csi` out (guest_pull.py), then:
+Pull the file out with `guest_pull.py`, then
 
 ```
 python code/paper_validation.py
 ```
 
-The scripts expect the parsed arrays in `/mnt/vault/csi_cache`, which `hr_paper.load()` creates on first use from a `.csi` file.
+Parsed arrays get cached under `/mnt/vault/csi_cache` on first use.
 
 ## Caveats
 
-No independent heart rate reference. The 83.8 bpm figure is consistent with an elevated rate after 25 squats, but it was never checked against a watch or chest strap, so the physiological attribution is inference, not measurement.
+No reference heart rate. 83.8 bpm is what you'd expect after 25 squats, but it was never checked against a watch or a strap, so "this is the cardiac cycle" is inference. The measurement error against a true rate is unknown.
 
-Single subject, single room, one link, one antenna pair. The B210-style multi-receiver setups in the literature get far better numbers.
+One subject, one room, one link, one antenna pair. The multi-receiver setups that get 1 bpm numbers have hardware this doesn't.
 
-The PicoScenes build in the apt repository is expired. It prints `Current build will expire in -286 days` and then refuses with `Current PicoScenes build is expired`. CSI logging still works, but a fresh install lands on an expired binary with no newer version available.
+The PicoScenes build currently in the apt repo is expired. It prints `Current build will expire in -286 days` and then refuses with `Current PicoScenes build is expired`. Logging still works. New installs land on an expired binary with nothing newer available.
 
 ## License
 
-Code MIT, figures CC BY 4.0.
+MIT for the code, CC BY 4.0 for the figures.
