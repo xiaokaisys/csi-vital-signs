@@ -1,77 +1,26 @@
-# CSI vitals, one Wi-Fi card
+# CSI vital signs on a single commodity NIC
 
-AX211 passed into a KVM guest. iPhone as the AP. Breathing and heart rate off the CSI. No SDR.
+Technical report: [docs/paper.md](docs/paper.md) · [中文版](docs/paper-zh.md)
 
-[中文](README.zh-CN.md)
+Respiration and heart rate measured from the channel state information of one Intel AX211, attached to a KVM guest by PCI passthrough. No software-defined radio, no auxiliary receiver, no additional radio hardware. The only other device in the loop is a smartphone acting as the access point.
 
-## What it needs
+Reported results:
 
-- Guest kernel `6.5.0-15-generic`. Only version PicoScenes compiles its driver for. Closed, can't rebuild.
-- Firmware API 83 plus the PNVM that goes with it. Ubuntu ships 89. Neither file is in any current distro, links in docs/setup.md.
-- All eight `.ko` out of the driver deb. `iwlwifi.ko` alone leaves you with a bound card and no interface.
+- Respiration at instructed rates of 9.0 and 15.0 min⁻¹, peak-to-median spectral ratio 415 and 233.
+- Heart rate at 83.8 bpm following a controlled exercise intervention, permutation test p = 0.001, Holm-corrected p = 0.006 across six tests.
+- The test procedure is calibrated on a positive control before use; a negative control on a recording containing no respiration returns p = 0.93.
 
-Rest of the setup, including the parts that fail without saying anything: [docs/setup.md](docs/setup.md).
+## Repository
 
-## Breathing
+| path | |
+|---|---|
+| `docs/paper.md`, `docs/paper-zh.md` | the report, English and Chinese |
+| `docs/setup.md`, `docs/setup-zh.md` | build notes, including the steps that fail without reporting it |
+| `docs/results.md`, `docs/results-zh.md` | validation detail and the artifact analysis |
+| `code/` | acquisition helpers and analysis scripts |
+| `data/` | two short ambient captures |
+| `figures/` | result plots |
 
-Two takes, same link, ~90 CSI frames/s, 1001 subcarriers, 4 streams.
+## Status
 
-```
-natural        0.1502 Hz   9.0 /min   peak/median 415
-paced 4 s      0.2503 Hz  15.0 /min   peak/median 233
-```
-
-Peak moves with the instruction, leakage into the other rate 23-59x lower. ![breath](figures/breath_compare.png)
-
-## Heart rate
-
-160 s take. 60 s sitting, 25 squats, sit back down.
-
-```
-83.8 bpm   peak/median 31.2   shuffle p=0.001   Holm p=0.006
-```
-
-Same code, three controls:
-
-```
-resp band, 9/min take      SNR 77.3   p=0.001
-resp band, breath hold     SNR  2.8   p=0.93
-HR band,   breath hold     SNR  7.3   p=0.35
-```
-
-First 80 s alone give 84.0 bpm. Three of ten disjoint subcarrier groups pass on their own, all between 83.5 and 86.4. ![hr](figures/hr_final.png)
-
-## Doesn't work
-
-**Breath hold.** p=0.35. Body in the path costs about 7 dB on this link and the resting rate is lower. That's enough.
-
-**6 GHz.** Tunes to 5955, `array_prepare_for_picoscenes` comes back clean. No 6E AP here, zero frames captured. Tuning verified, sensing not.
-
-**Subcarrier agreement.** A common-mode artifact produces ten agreeing groups just as readily as a real signal does. Two days went into a 62.7 bpm number that was exactly this. Section in [docs/results.md](docs/results.md).
-
-## Files
-
-```
-code/gexec.py, guest_pull.py   drive the guest over qemu-guest-agent
-code/hr_paper.py               Sensors 2024 pipeline
-code/paper_validation.py       fixed protocol, prints the tables
-data/                          two small ambient captures
-docs/                          setup + validation
-```
-
-## Running
-
-```
-runuser -u kai -- PicoScenes '-i 5 --mode logger --output capture'
-python code/paper_validation.py
-```
-
-Parsed arrays cache to `/mnt/vault/csi_cache` on first use. Stop captures with SIGINT; SIGTERM truncates the file and the parser doesn't complain.
-
-## Caveat
-
-No reference heart rate. 83.8 bpm is what a post-squat rate should look like, never checked against a watch. Error is unknown, not "approximately 1 bpm".
-
-The PicoScenes build in the apt repo is expired, `-286 days`. Logging still works. New installs land on it with nothing newer available.
-
-MIT for code, CC BY 4.0 for figures.
+No synchronized reference measurement was recorded. The physiological attribution rests on the experimental protocol and the calibration of the detection procedure, not on a comparison against a simultaneously measured cardiac rate. See Section 6.2 of the report.
