@@ -1,6 +1,6 @@
-# Non-contact respiration and heart rate sensing with a single commodity Wi-Fi NIC under PCI passthrough
+# Vital signs from a single commodity Wi-Fi NIC
 
-Technical report, 2026.
+Technical report, 2026. AX211 attached to a KVM guest by PCI passthrough.
 
 ---
 
